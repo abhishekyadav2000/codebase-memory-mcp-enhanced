@@ -7,6 +7,7 @@ export interface GraphNode {
   z: number;
   label: string;
   name: string;
+  qualified_name?: string;
   file_path?: string;
   size: number;
   color: string;

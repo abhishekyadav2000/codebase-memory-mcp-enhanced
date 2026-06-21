@@ -7,10 +7,12 @@ interface EdgeLinesProps {
   edges: GraphEdge[];
   highlightedIds: Set<number> | null;
   opacity?: number;
-  /* When set, edge.target is looked up in this array instead of `nodes`.
-   * Used for cross-galaxy edges where source lives in the primary graph
-   * and target lives in a linked project's offset-adjusted nodes. */
   targetNodes?: GraphNode[];
+  traceMode?: boolean;
+  pathNodeIds?: Set<number> | null;
+  pathEdges?: GraphEdge[] | null;
+  currentHop?: number;
+  nodeHopMap?: Map<number, number> | null;
 }
 
 function getClusterKey(fp?: string): string {
@@ -19,7 +21,6 @@ function getClusterKey(fp?: string): string {
   return parts.slice(0, Math.min(2, parts.length)).join("/");
 }
 
-/* Edge type → color (matches the filter panel) */
 const EDGE_TYPE_COLORS: Record<string, string> = {
   CALLS: "#1DA27E",
   IMPORTS: "#3b82f6",
@@ -47,12 +48,21 @@ const EDGE_TYPE_COLORS: Record<string, string> = {
 
 const DEFAULT_EDGE_COLOR = "#1C8585";
 
+function edgeKey(e: GraphEdge): string {
+  return `${e.source}:${e.target}:${e.type}`;
+}
+
 export function EdgeLines({
   nodes,
   edges,
   highlightedIds,
   opacity = 1.0,
   targetNodes,
+  traceMode = false,
+  pathNodeIds = null,
+  pathEdges = null,
+  currentHop = 0,
+  nodeHopMap = null,
 }: EdgeLinesProps) {
   const geometry = useMemo(() => {
     const srcMap = new Map<number, number>();
@@ -68,11 +78,19 @@ export function EdgeLines({
     }
 
     const hasHighlight = highlightedIds && highlightedIds.size > 0;
-    const positions = new Float32Array(edges.length * 6);
-    const colors = new Float32Array(edges.length * 6);
+    const activeEdges = traceMode && pathEdges ? pathEdges : edges;
+
+    const pathEdgeSet = traceMode && pathEdges
+      ? new Set(pathEdges.map(edgeKey))
+      : null;
+
+    const positions = new Float32Array(activeEdges.length * 6);
+    const colors = new Float32Array(activeEdges.length * 6);
     let validCount = 0;
 
-    for (const edge of edges) {
+    const currentHopNum = traceMode && nodeHopMap ? currentHop : -1;
+
+    for (const edge of activeEdges) {
       const si = srcMap.get(edge.source);
       const ti = tgtMap.get(edge.target);
       if (si === undefined || ti === undefined) continue;
@@ -80,17 +98,30 @@ export function EdgeLines({
       const s = nodes[si];
       const t = tgtArr[ti];
 
+      if (traceMode && pathNodeIds) {
+        if (!pathNodeIds.has(s.id) || !pathNodeIds.has(t.id)) continue;
+      }
+
       const sHL = !hasHighlight || highlightedIds.has(s.id);
       const tHL = !hasHighlight || highlightedIds.has(t.id);
-      if (hasHighlight && !sHL && !tHL) continue;
+      if (!traceMode && hasHighlight && !sHL && !tHL) continue;
 
       const sameCluster =
         getClusterKey(s.file_path) === getClusterKey(t.file_path);
 
-      /* Intensity based on cluster membership and highlight.
-       * With additive blending + dark background, these glow nicely. */
       let intensity = sameCluster ? 0.25 : 0.06;
-      if (hasHighlight) {
+      if (traceMode && nodeHopMap && pathEdgeSet?.has(edgeKey(edge))) {
+        const sh = nodeHopMap.get(s.id) ?? 999;
+        const th = nodeHopMap.get(t.id) ?? 999;
+        const maxH = Math.max(sh, th);
+        const minH = Math.min(sh, th);
+        if (maxH <= currentHopNum) {
+          const atCurrentHop = maxH === currentHopNum || minH === currentHopNum;
+          intensity = atCurrentHop ? 1.0 : 0.55;
+        } else {
+          continue;
+        }
+      } else if (hasHighlight) {
         intensity = sHL && tHL ? 0.5 : 0.04;
       }
 
@@ -102,7 +133,6 @@ export function EdgeLines({
       positions[off + 4] = t.y;
       positions[off + 5] = t.z;
 
-      /* Color from edge TYPE (correlates with edge type filter) */
       const edgeColor = new THREE.Color(
         EDGE_TYPE_COLORS[edge.type] ?? DEFAULT_EDGE_COLOR,
       );
@@ -125,7 +155,17 @@ export function EdgeLines({
       new THREE.BufferAttribute(colors.slice(0, validCount * 6), 3),
     );
     return geo;
-  }, [nodes, edges, highlightedIds, targetNodes]);
+  }, [
+    nodes,
+    edges,
+    highlightedIds,
+    targetNodes,
+    traceMode,
+    pathNodeIds,
+    pathEdges,
+    currentHop,
+    nodeHopMap,
+  ]);
 
   return (
     <lineSegments geometry={geometry}>

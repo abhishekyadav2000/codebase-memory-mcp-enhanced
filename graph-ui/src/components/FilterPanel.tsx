@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { colorForLabel } from "../lib/colors";
 import type { GraphData } from "../lib/types";
 
@@ -7,6 +7,7 @@ interface FilterPanelProps {
   enabledLabels: Set<string>;
   enabledEdgeTypes: Set<string>;
   showLabels: boolean;
+  traceActive?: boolean;
   onToggleLabel: (label: string) => void;
   onToggleEdgeType: (type: string) => void;
   onToggleShowLabels: () => void;
@@ -19,12 +20,15 @@ export function FilterPanel({
   enabledLabels,
   enabledEdgeTypes,
   showLabels,
+  traceActive = false,
   onToggleLabel,
   onToggleEdgeType,
   onToggleShowLabels,
   onEnableAll,
   onDisableAll,
 }: FilterPanelProps) {
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+
   const { labelCounts, edgeTypeCounts } = useMemo(() => {
     const lc = new Map<string, number>();
     for (const n of data.nodes) lc.set(n.label, (lc.get(n.label) ?? 0) + 1);
@@ -38,7 +42,15 @@ export function FilterPanel({
 
   return (
     <div className="px-4 py-3 border-b border-border/40 space-y-3">
-      {/* Header row */}
+      {traceActive && (
+        <div className="rounded-md border border-cyan-500/30 bg-cyan-500/10 px-2.5 py-1.5">
+          <p className="text-[11px] text-cyan-400/90 font-medium">Trace filter active</p>
+          <p className="text-[10px] text-cyan-400/50 mt-0.5">
+            Only path nodes highlighted · Esc to exit
+          </p>
+        </div>
+      )}
+
       <div className="flex items-center justify-between">
         <span className="text-[11px] font-medium text-foreground/50 uppercase tracking-widest">
           Filters
@@ -50,7 +62,6 @@ export function FilterPanel({
         </div>
       </div>
 
-      {/* Node labels */}
       <div>
         <p className="text-[10px] text-foreground/30 mb-1.5">Nodes</p>
         <div className="flex flex-wrap gap-1">
@@ -74,29 +85,37 @@ export function FilterPanel({
         </div>
       </div>
 
-      {/* Edge types */}
       <div>
-        <p className="text-[10px] text-foreground/30 mb-1.5">Edges</p>
-        <div className="flex flex-wrap gap-1">
-          {edgeTypeCounts.map(([type, count]) => {
-            const on = enabledEdgeTypes.has(type);
-            return (
-              <button
-                key={type}
-                onClick={() => onToggleEdgeType(type)}
-                className={`inline-flex items-center gap-1 px-1.5 py-[3px] rounded-md text-[10px] font-medium transition-all border ${
-                  on ? "border-white/[0.06] bg-white/[0.03] text-foreground/60" : "border-transparent opacity-20 text-foreground/30"
-                }`}
-              >
-                {type.replace(/_/g, " ").toLowerCase()}
-                <span className="text-foreground/15 tabular-nums">{count.toLocaleString()}</span>
-              </button>
-            );
-          })}
-        </div>
+        <button
+          type="button"
+          onClick={() => setAdvancedOpen((v) => !v)}
+          className="flex items-center gap-1.5 text-[10px] text-foreground/40 hover:text-foreground/60 transition-colors mb-1.5"
+        >
+          <span className={`transition-transform ${advancedOpen ? "rotate-90" : ""}`}>▶</span>
+          Advanced filters
+          <span className="text-foreground/20">({edgeTypeCounts.length} edge types)</span>
+        </button>
+        {advancedOpen && (
+          <div className="flex flex-wrap gap-1 pl-3">
+            {edgeTypeCounts.map(([type, count]) => {
+              const on = enabledEdgeTypes.has(type);
+              return (
+                <button
+                  key={type}
+                  onClick={() => onToggleEdgeType(type)}
+                  className={`inline-flex items-center gap-1 px-1.5 py-[3px] rounded-md text-[10px] font-medium transition-all border ${
+                    on ? "border-white/[0.06] bg-white/[0.03] text-foreground/60" : "border-transparent opacity-20 text-foreground/30"
+                  }`}
+                >
+                  {type.replace(/_/g, " ").toLowerCase()}
+                  <span className="text-foreground/15 tabular-nums">{count.toLocaleString()}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
-      {/* Show labels toggle */}
       <button
         onClick={onToggleShowLabels}
         className={`inline-flex items-center gap-1.5 text-[11px] font-medium transition-all ${

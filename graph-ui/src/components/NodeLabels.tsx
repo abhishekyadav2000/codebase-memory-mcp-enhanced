@@ -6,27 +6,33 @@ interface NodeLabelsProps {
   nodes: GraphNode[];
   highlightedIds: Set<number> | null;
   maxLabels?: number;
+  traceMode?: boolean;
+  pathNodeIds?: Set<number> | null;
 }
 
 export function NodeLabels({
   nodes,
   highlightedIds,
   maxLabels = 80,
+  traceMode = false,
+  pathNodeIds = null,
 }: NodeLabelsProps) {
   const labeled = useMemo(() => {
+    if (traceMode && pathNodeIds && pathNodeIds.size > 0) {
+      return nodes.filter((n) => pathNodeIds.has(n.id));
+    }
+
     const hasHighlight = highlightedIds && highlightedIds.size > 0;
 
     if (hasHighlight) {
-      /* Show labels for all highlighted nodes (up to limit) */
       return nodes
         .filter((n) => highlightedIds.has(n.id))
         .sort((a, b) => b.size - a.size)
         .slice(0, maxLabels);
     }
 
-    /* No selection: show top nodes by size */
     return [...nodes].sort((a, b) => b.size - a.size).slice(0, maxLabels);
-  }, [nodes, highlightedIds, maxLabels]);
+  }, [nodes, highlightedIds, maxLabels, traceMode, pathNodeIds]);
 
   return (
     <group>

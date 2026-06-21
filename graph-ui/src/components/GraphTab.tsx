@@ -1,19 +1,29 @@
 import { useEffect, useState, useCallback, useMemo } from "react";
 import { Button } from "@/components/ui/button";
 import { useGraphData } from "../hooks/useGraphData";
+import { useSignalTrace } from "../hooks/useSignalTrace";
 import {
   GraphScene,
   computeCameraTarget,
+  computeTopDownView,
   type CameraTarget,
 } from "./GraphScene";
 import { Sidebar } from "./Sidebar";
 import { FilterPanel } from "./FilterPanel";
 import { NodeDetailPanel } from "./NodeDetailPanel";
+import { SignalTraceBar } from "./SignalTraceBar";
 import { ResizeHandle } from "./ResizeHandle";
 import { ErrorBoundary } from "./ErrorBoundary";
 import type { GraphNode, GraphData } from "../lib/types";
+import {
+  applyLayoutMode,
+  loadLayoutMode,
+  saveLayoutMode,
+  LAYOUT_MODES,
+  LAYOUT_MODE_LABELS,
+  type LayoutMode,
+} from "../lib/layoutModes";
 
-/* Persist panel widths */
 function loadWidth(key: string, fallback: number): number {
   try {
     const v = localStorage.getItem(key);
@@ -36,14 +46,13 @@ export function GraphTab({ project }: GraphTabProps) {
   const [selectedNode, setSelectedNode] = useState<GraphNode | null>(null);
   const [cameraTarget, setCameraTarget] = useState<CameraTarget | null>(null);
   const [showLabels, setShowLabels] = useState(true);
+  const [layoutMode, setLayoutMode] = useState<LayoutMode>(() => loadLayoutMode());
   const [leftWidth, setLeftWidth] = useState(() => loadWidth("cbm-left-w", 260));
   const [rightWidth, setRightWidth] = useState(() => loadWidth("cbm-right-w", 280));
 
-  /* Filter state — all enabled by default */
   const [enabledLabels, setEnabledLabels] = useState<Set<string>>(new Set());
   const [enabledEdgeTypes, setEnabledEdgeTypes] = useState<Set<string>>(new Set());
 
-  /* Initialize filters when data loads */
   useEffect(() => {
     if (!data) return;
     const labels = new Set(data.nodes.map((n) => n.label));
@@ -57,7 +66,6 @@ export function GraphTab({ project }: GraphTabProps) {
     setEnabledEdgeTypes(types);
   }, [data]);
 
-  /* Compute filtered data */
   const filteredData: GraphData | null = useMemo(() => {
     if (!data) return null;
 
@@ -87,17 +95,61 @@ export function GraphTab({ project }: GraphTabProps) {
     return { nodes, edges, total_nodes: data.total_nodes, linked_projects };
   }, [data, enabledLabels, enabledEdgeTypes]);
 
+  const layoutData: GraphData | null = useMemo(() => {
+    if (!filteredData) return null;
+    return applyLayoutMode(filteredData, layoutMode);
+  }, [filteredData, layoutMode]);
+
+  const trace = useSignalTrace(project, layoutData);
+
+  const handleLayoutModeChange = useCallback((mode: LayoutMode) => {
+    setLayoutMode(mode);
+    saveLayoutMode(mode);
+    setCameraTarget(null);
+  }, []);
+
   useEffect(() => {
     if (project) {
       fetchOverview(project);
       setHighlightedIds(null);
       setSelectedPath(null);
+      trace.exitTrace();
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project, fetchOverview]);
+
+  /* Camera follows trace hop */
+  useEffect(() => {
+    if (!layoutData || trace.state.phase !== "playback") return;
+    const hop = trace.state.hops[trace.state.currentHopIndex];
+    if (!hop || hop.nodeIds.length === 0) return;
+    const ids = new Set(hop.nodeIds);
+    setCameraTarget(computeCameraTarget(layoutData.nodes, ids));
+  }, [
+    layoutData,
+    trace.state.phase,
+    trace.state.currentHopIndex,
+    trace.state.hops,
+  ]);
+
+  /* Esc exits trace mode */
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && trace.isActive) {
+        trace.exitTrace();
+        setHighlightedIds(null);
+        setSelectedPath(null);
+        setCameraTarget(null);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [trace]);
 
   const handleSelectPath = useCallback(
     (path: string, nodeIds: Set<number>) => {
-      if (!filteredData || !path || nodeIds.size === 0) {
+      if (trace.isActive) return;
+      if (!layoutData || !path || nodeIds.size === 0) {
         setHighlightedIds(null);
         setSelectedPath(null);
         setCameraTarget(null);
@@ -105,27 +157,30 @@ export function GraphTab({ project }: GraphTabProps) {
       }
       setSelectedPath(path);
       setHighlightedIds(nodeIds);
-      setCameraTarget(computeCameraTarget(filteredData.nodes, nodeIds));
+      setCameraTarget(computeCameraTarget(layoutData.nodes, nodeIds));
     },
-    [filteredData],
+    [layoutData, trace.isActive],
   );
 
   const handleNodeClick = useCallback(
     (node: GraphNode) => {
-      if (!filteredData) return;
+      if (!layoutData) return;
+      if (trace.isActive) {
+        setSelectedNode(node);
+        return;
+      }
       setSelectedNode(node);
 
-      /* Highlight the node and its direct connections */
       const connectedIds = new Set([node.id]);
-      for (const edge of filteredData.edges) {
+      for (const edge of layoutData.edges) {
         if (edge.source === node.id) connectedIds.add(edge.target);
         if (edge.target === node.id) connectedIds.add(edge.source);
       }
       setHighlightedIds(connectedIds);
       setSelectedPath(node.file_path ?? null);
-      setCameraTarget(computeCameraTarget(filteredData.nodes, connectedIds));
+      setCameraTarget(computeCameraTarget(layoutData.nodes, connectedIds));
     },
-    [filteredData],
+    [layoutData, trace.isActive],
   );
 
   const handleNavigateToNode = useCallback(
@@ -171,6 +226,18 @@ export function GraphTab({ project }: GraphTabProps) {
     setEnabledEdgeTypes(new Set());
   }, []);
 
+  const handleExitTrace = useCallback(() => {
+    trace.exitTrace();
+    setHighlightedIds(null);
+    setSelectedPath(null);
+    setCameraTarget(null);
+  }, [trace]);
+
+  const currentHopNumber =
+    trace.state.phase === "playback"
+      ? (trace.state.hops[trace.state.currentHopIndex]?.hop ?? 0)
+      : 0;
+
   if (!project) {
     return (
       <div className="flex items-center justify-center h-full">
@@ -205,7 +272,7 @@ export function GraphTab({ project }: GraphTabProps) {
     );
   }
 
-  if (!data || !filteredData || filteredData.nodes.length === 0) {
+  if (!data || !filteredData || !layoutData || layoutData.nodes.length === 0) {
     return (
       <div className="flex items-center justify-center h-full">
         <div className="text-center">
@@ -224,9 +291,10 @@ export function GraphTab({ project }: GraphTabProps) {
     );
   }
 
+  const inTrace = trace.state.phase === "playback";
+
   return (
     <div className="h-full flex">
-      {/* Left sidebar — resizable */}
       <div
         className="border-r border-border/30 flex flex-col h-full bg-[#0b1920]/90 backdrop-blur-md shrink-0"
         style={{ width: leftWidth }}
@@ -236,6 +304,7 @@ export function GraphTab({ project }: GraphTabProps) {
           enabledLabels={enabledLabels}
           enabledEdgeTypes={enabledEdgeTypes}
           showLabels={showLabels}
+          traceActive={inTrace}
           onToggleLabel={toggleLabel}
           onToggleEdgeType={toggleEdgeType}
           onToggleShowLabels={() => setShowLabels((v) => !v)}
@@ -243,7 +312,7 @@ export function GraphTab({ project }: GraphTabProps) {
           onDisableAll={disableAll}
         />
         <Sidebar
-          nodes={filteredData.nodes}
+          nodes={layoutData.nodes}
           onSelectPath={handleSelectPath}
           selectedPath={selectedPath}
         />
@@ -259,38 +328,87 @@ export function GraphTab({ project }: GraphTabProps) {
         }}
       />
 
-      {/* Graph area */}
       <div className="flex-1 relative overflow-hidden">
         <ErrorBoundary>
           <GraphScene
-            data={filteredData}
-            highlightedIds={highlightedIds}
+            data={layoutData}
+            highlightedIds={inTrace ? null : highlightedIds}
             cameraTarget={cameraTarget}
             showLabels={showLabels}
             onNodeClick={handleNodeClick}
+            traceMode={inTrace}
+            pathNodeIds={inTrace ? trace.state.pathNodeIds : null}
+            currentHopNodeIds={inTrace ? trace.currentHopNodeIds : null}
+            pathEdges={inTrace ? trace.state.pathEdges : null}
+            currentHop={currentHopNumber}
+            nodeHopMap={inTrace ? trace.state.nodeHopMap : null}
           />
         </ErrorBoundary>
 
-        {/* HUD */}
+        <SignalTraceBar
+          state={trace.state}
+          onQueryChange={trace.setQuery}
+          onSearch={trace.debouncedSearch}
+          onSelectMatch={trace.startTrace}
+          onPrev={trace.prevHop}
+          onNext={trace.nextHop}
+          onPlay={trace.togglePlay}
+          onExit={handleExitTrace}
+        />
+
         <div className="absolute top-4 left-4 text-[11px] text-white/30 pointer-events-none font-mono">
           <p>
-            {filteredData.nodes.length.toLocaleString()} nodes /{" "}
-            {filteredData.edges.length.toLocaleString()} edges
+            {layoutData.nodes.length.toLocaleString()} nodes /{" "}
+            {layoutData.edges.length.toLocaleString()} edges
           </p>
-          {data.nodes.length > filteredData.nodes.length && (
+          {layoutMode !== "default" && (
+            <p className="text-cyan-400/40 mt-0.5">
+              layout: {LAYOUT_MODE_LABELS[layoutMode]}
+            </p>
+          )}
+          {data.nodes.length > layoutData.nodes.length && (
             <p className="text-white/25 mt-0.5">
               filtered from {data.nodes.length.toLocaleString()}
             </p>
           )}
-          {highlightedIds && highlightedIds.size > 0 && (
+          {inTrace && (
+            <p className="text-cyan-400/60 mt-0.5">
+              trace: {trace.state.targetName} · {trace.state.pathNodeIds.size} nodes
+            </p>
+          )}
+          {!inTrace && highlightedIds && highlightedIds.size > 0 && (
             <p className="text-cyan-400/50 mt-0.5">
               {highlightedIds.size} selected
             </p>
           )}
         </div>
 
-        <div className="absolute top-4 right-4 flex gap-2">
-          {highlightedIds && (
+        <div className="absolute top-4 right-4 flex flex-wrap gap-2 justify-end max-w-[420px]">
+          <div className="flex rounded-md overflow-hidden border border-border/50 bg-[#0b1920]/80 backdrop-blur-sm">
+            {LAYOUT_MODES.map((mode) => (
+              <Button
+                key={mode}
+                variant={layoutMode === mode ? "default" : "ghost"}
+                size="sm"
+                className="rounded-none h-8 px-2.5 text-xs"
+                onClick={() => handleLayoutModeChange(mode)}
+              >
+                {LAYOUT_MODE_LABELS[mode]}
+              </Button>
+            ))}
+          </div>
+          {layoutMode !== "default" && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() =>
+                setCameraTarget(computeTopDownView(layoutData.nodes))
+              }
+            >
+              Top View
+            </Button>
+          )}
+          {!inTrace && highlightedIds && (
             <Button
               size="sm"
               onClick={() => {
@@ -307,6 +425,7 @@ export function GraphTab({ project }: GraphTabProps) {
             variant="outline"
             size="sm"
             onClick={() => {
+              trace.exitTrace();
               setHighlightedIds(null);
               setSelectedPath(null);
               setSelectedNode(null);
@@ -319,8 +438,7 @@ export function GraphTab({ project }: GraphTabProps) {
         </div>
       </div>
 
-      {/* Right detail panel — resizable */}
-      {selectedNode && filteredData && (
+      {selectedNode && layoutData && (
         <>
           <ResizeHandle
             side="right"
@@ -338,12 +456,14 @@ export function GraphTab({ project }: GraphTabProps) {
           >
             <NodeDetailPanel
               node={selectedNode}
-              allNodes={filteredData.nodes}
-              allEdges={filteredData.edges}
+              allNodes={layoutData.nodes}
+              allEdges={layoutData.edges}
               onClose={() => {
                 setSelectedNode(null);
-                setHighlightedIds(null);
-                setSelectedPath(null);
+                if (!inTrace) {
+                  setHighlightedIds(null);
+                  setSelectedPath(null);
+                }
               }}
               onNavigate={handleNavigateToNode}
             />

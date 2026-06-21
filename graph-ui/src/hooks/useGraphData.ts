@@ -6,7 +6,6 @@ interface UseGraphDataResult {
   loading: boolean;
   error: string | null;
   fetchOverview: (project: string) => void;
-  fetchDetail: (project: string, centerNode: string) => void;
 }
 
 async function fetchLayout(
@@ -42,22 +41,5 @@ export function useGraphData(): UseGraphDataResult {
     }
   }, []);
 
-  const fetchDetail = useCallback(
-    async (project: string, _centerNode: string) => {
-      setLoading(true);
-      setError(null);
-      try {
-        /* TODO: detail level with center_node filtering */
-        const result = await fetchLayout(project, 50000);
-        setData(result);
-      } catch (e) {
-        setError(e instanceof Error ? e.message : "Failed to fetch layout");
-      } finally {
-        setLoading(false);
-      }
-    },
-    [],
-  );
-
-  return { data, loading, error, fetchOverview, fetchDetail };
+  return { data, loading, error, fetchOverview };
 }

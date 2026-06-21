@@ -4,19 +4,33 @@ import { StatsTab } from "./components/StatsTab";
 import { ControlTab } from "./components/ControlTab";
 import type { TabId } from "./lib/types";
 
-const TABS: { id: TabId; label: string }[] = [
-  { id: "graph", label: "Graph" },
-  { id: "stats", label: "Projects" },
-  { id: "control", label: "Control" },
-];
+function isDebugMode(): boolean {
+  try {
+    if (new URLSearchParams(window.location.search).get("debug") === "1") return true;
+    return localStorage.getItem("cbm-debug") === "true";
+  } catch {
+    return false;
+  }
+}
+
+function buildTabs(): { id: TabId; label: string }[] {
+  const tabs: { id: TabId; label: string }[] = [
+    { id: "graph", label: "Graph" },
+    { id: "stats", label: "Projects" },
+  ];
+  if (isDebugMode()) {
+    tabs.push({ id: "control", label: "Control" });
+  }
+  return tabs;
+}
 
 export function App() {
   const [activeTab, setActiveTab] = useState<TabId>("stats");
   const [selectedProject, setSelectedProject] = useState<string | null>(null);
+  const tabs = buildTabs();
 
   return (
     <div className="h-screen flex flex-col bg-background text-foreground">
-      {/* Header */}
       <header className="flex items-center justify-between px-5 h-12 border-b border-border bg-[#0b1920]/80 backdrop-blur-md shrink-0">
         <div className="flex items-center gap-6">
           <div className="flex items-center gap-2.5">
@@ -26,9 +40,8 @@ export function App() {
             </span>
           </div>
 
-          {/* Tabs inline in header */}
           <nav className="flex items-center gap-0.5">
-            {TABS.map((t) => (
+            {tabs.map((t) => (
               <button
                 key={t.id}
                 onClick={() => setActiveTab(t.id)}
@@ -60,7 +73,6 @@ export function App() {
         )}
       </header>
 
-      {/* Content */}
       <main className="flex-1 min-h-0">
         {activeTab === "graph" ? (
           <GraphTab project={selectedProject} />

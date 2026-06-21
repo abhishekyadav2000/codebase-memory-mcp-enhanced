@@ -8,9 +8,7 @@ import { NodeCloud } from "./NodeCloud";
 import { EdgeLines } from "./EdgeLines";
 import { NodeLabels } from "./NodeLabels";
 import { NodeTooltip } from "./NodeTooltip";
-import type { GraphData, GraphNode, LinkedProject } from "../lib/types";
-
-/* ── Camera fly-to animation ────────────────────────────── */
+import type { GraphData, GraphEdge, GraphNode, LinkedProject } from "../lib/types";
 
 interface CameraTarget {
   position: THREE.Vector3;
@@ -33,7 +31,7 @@ function CameraAnimator({ target }: { target: CameraTarget | null }) {
     if (!targetRef.current || progress.current >= 1) return;
 
     progress.current = Math.min(1, progress.current + 0.02);
-    const t = 1 - Math.pow(1 - progress.current, 3); /* ease-out cubic */
+    const t = 1 - Math.pow(1 - progress.current, 3);
 
     camera.position.lerp(targetRef.current.position, t * 0.08);
     camera.lookAt(targetRef.current.lookAt);
@@ -42,18 +40,17 @@ function CameraAnimator({ target }: { target: CameraTarget | null }) {
   return null;
 }
 
-/* ── Idle auto-rotation ──────────────────────────────────── */
-
 const IDLE_TIMEOUT_MS = 60_000;
 
 function IdleAutoRotate({
   controlsRef,
+  disabled,
 }: {
   controlsRef: React.RefObject<OrbitControlsImpl | null>;
+  disabled?: boolean;
 }) {
   const lastInteraction = useRef(Date.now());
 
-  /* Reset timer on any pointer/wheel event */
   const resetTimer = useCallback(() => {
     lastInteraction.current = Date.now();
     if (controlsRef.current) {
@@ -74,7 +71,7 @@ function IdleAutoRotate({
   }, [resetTimer]);
 
   useFrame(() => {
-    if (!controlsRef.current) return;
+    if (!controlsRef.current || disabled) return;
     const idle = Date.now() - lastInteraction.current > IDLE_TIMEOUT_MS;
     controlsRef.current.autoRotate = idle;
   });
@@ -82,14 +79,18 @@ function IdleAutoRotate({
   return null;
 }
 
-/* ── Main scene ─────────────────────────────────────────── */
-
 interface GraphSceneProps {
   data: GraphData;
   highlightedIds: Set<number> | null;
   cameraTarget: CameraTarget | null;
   showLabels: boolean;
   onNodeClick: (node: GraphNode) => void;
+  traceMode?: boolean;
+  pathNodeIds?: Set<number> | null;
+  currentHopNodeIds?: Set<number> | null;
+  pathEdges?: GraphEdge[] | null;
+  currentHop?: number;
+  nodeHopMap?: Map<number, number> | null;
 }
 
 export type { CameraTarget };
@@ -100,9 +101,17 @@ export function GraphScene({
   cameraTarget,
   showLabels,
   onNodeClick,
+  traceMode = false,
+  pathNodeIds = null,
+  currentHopNodeIds = null,
+  pathEdges = null,
+  currentHop = 0,
+  nodeHopMap = null,
 }: GraphSceneProps) {
   const [hovered, setHovered] = useState<GraphNode | null>(null);
   const controlsRef = useRef<OrbitControlsImpl | null>(null);
+
+  const sceneHighlight = traceMode ? null : highlightedIds;
 
   return (
     <Canvas
@@ -123,17 +132,31 @@ export function GraphScene({
       <EdgeLines
         nodes={data.nodes}
         edges={data.edges}
-        highlightedIds={highlightedIds}
+        highlightedIds={sceneHighlight}
+        traceMode={traceMode}
+        pathNodeIds={pathNodeIds}
+        pathEdges={pathEdges}
+        currentHop={currentHop}
+        nodeHopMap={nodeHopMap}
       />
       <NodeCloud
         nodes={data.nodes}
-        highlightedIds={highlightedIds}
+        highlightedIds={sceneHighlight}
         onHover={setHovered}
         onClick={onNodeClick}
+        traceMode={traceMode}
+        pathNodeIds={pathNodeIds}
+        currentHopNodeIds={currentHopNodeIds}
       />
-      {showLabels && <NodeLabels nodes={data.nodes} highlightedIds={highlightedIds} />}
+      {showLabels && (
+        <NodeLabels
+          nodes={data.nodes}
+          highlightedIds={sceneHighlight}
+          traceMode={traceMode}
+          pathNodeIds={pathNodeIds}
+        />
+      )}
 
-      {/* Satellite galaxies for cross-repo linked projects */}
       {data.linked_projects?.map((lp: LinkedProject) => {
         const offsetNodes = lp.nodes.map((n) => ({
           ...n,
@@ -147,24 +170,22 @@ export function GraphScene({
               nodes={offsetNodes}
               edges={lp.edges}
               highlightedIds={null}
-              opacity={0.3}
+              opacity={traceMode ? 0.05 : 0.3}
             />
             <NodeCloud
               nodes={offsetNodes}
               highlightedIds={null}
               onHover={setHovered}
               onClick={onNodeClick}
-              opacity={0.5}
+              opacity={traceMode ? 0.05 : 0.5}
             />
-            {/* Inter-galaxy CROSS_* edges: source is in primary, target in
-             * this linked project's offset nodes. */}
             {lp.cross_edges && lp.cross_edges.length > 0 && (
               <EdgeLines
                 nodes={data.nodes}
                 targetNodes={offsetNodes}
                 edges={lp.cross_edges}
-                highlightedIds={highlightedIds}
-                opacity={0.85}
+                highlightedIds={sceneHighlight}
+                opacity={traceMode ? 0.1 : 0.85}
               />
             )}
           </group>
@@ -174,7 +195,7 @@ export function GraphScene({
       {hovered && <NodeTooltip node={hovered} />}
 
       <CameraAnimator target={cameraTarget} />
-      <IdleAutoRotate controlsRef={controlsRef} />
+      <IdleAutoRotate controlsRef={controlsRef} disabled={traceMode} />
 
       <EffectComposer>
         <Bloom
@@ -200,8 +221,6 @@ export function GraphScene({
   );
 }
 
-/* ── Helper: compute camera target from node IDs ────────── */
-
 export function computeCameraTarget(
   nodes: GraphNode[],
   ids: Set<number>,
@@ -226,7 +245,6 @@ export function computeCameraTarget(
   cy /= count;
   cz /= count;
 
-  /* Distance based on cluster spread — ensure we never zoom too close */
   let maxDist = 0;
   for (const node of nodes) {
     if (ids.has(node.id)) {
@@ -237,7 +255,6 @@ export function computeCameraTarget(
     }
   }
 
-  /* Minimum distance scales with count: single node = 300, cluster = spread-based */
   const spreadDist = maxDist * 3;
   const minDist = count <= 5 ? 300 : 200;
   const distance = Math.max(minDist, spreadDist);
@@ -249,4 +266,33 @@ export function computeCameraTarget(
   );
 
   return { position, lookAt };
+}
+
+export function computeTopDownView(nodes: GraphNode[]): CameraTarget {
+  let cx = 0;
+  let cy = 0;
+  let cz = 0;
+  for (const n of nodes) {
+    cx += n.x;
+    cy += n.y;
+    cz += n.z;
+  }
+  const count = nodes.length || 1;
+  cx /= count;
+  cy /= count;
+  cz /= count;
+
+  let maxR = 0;
+  for (const n of nodes) {
+    const dx = n.x - cx;
+    const dz = n.z - cz;
+    const r = Math.sqrt(dx * dx + dz * dz);
+    if (r > maxR) maxR = r;
+  }
+
+  const height = Math.max(600, maxR * 2.2);
+  return {
+    position: new THREE.Vector3(cx, cy + height, cz),
+    lookAt: new THREE.Vector3(cx, cy, cz),
+  };
 }

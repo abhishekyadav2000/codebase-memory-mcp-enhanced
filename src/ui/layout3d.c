@@ -638,6 +638,8 @@ char *cbm_layout_to_json(const cbm_layout_result_t *r) {
             yyjson_mut_obj_add_str(doc, nd, "label", r->nodes[i].label);
         if (r->nodes[i].name)
             yyjson_mut_obj_add_str(doc, nd, "name", r->nodes[i].name);
+        if (r->nodes[i].qualified_name)
+            yyjson_mut_obj_add_str(doc, nd, "qualified_name", r->nodes[i].qualified_name);
         if (r->nodes[i].file_path)
             yyjson_mut_obj_add_str(doc, nd, "file_path", r->nodes[i].file_path);
         double nsz = isfinite(r->nodes[i].size) ? (double)r->nodes[i].size : 1.0;

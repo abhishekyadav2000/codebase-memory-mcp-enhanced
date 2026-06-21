@@ -9,6 +9,9 @@ interface NodeCloudProps {
   onHover: (node: GraphNode | null) => void;
   onClick: (node: GraphNode) => void;
   opacity?: number;
+  traceMode?: boolean;
+  pathNodeIds?: Set<number> | null;
+  currentHopNodeIds?: Set<number> | null;
 }
 
 export function NodeCloud({
@@ -17,25 +20,40 @@ export function NodeCloud({
   onHover,
   onClick,
   opacity = 1.0,
+  traceMode = false,
+  pathNodeIds = null,
+  currentHopNodeIds = null,
 }: NodeCloudProps) {
   const meshRef = useRef<THREE.InstancedMesh>(null);
   const tempObj = useMemo(() => new THREE.Object3D(), []);
   const tempColor = useMemo(() => new THREE.Color(), []);
+  const pulsePhase = useRef(0);
 
-  /* Build instance color attributes — dim non-highlighted nodes */
   const colors = useMemo(() => {
     const arr = new Float32Array(nodes.length * 3);
     const hasHighlight = highlightedIds && highlightedIds.size > 0;
 
     for (let i = 0; i < nodes.length; i++) {
       tempColor.set(nodes[i].color);
-      if (hasHighlight && !highlightedIds.has(nodes[i].id)) {
+      const onPath = traceMode && pathNodeIds?.has(nodes[i].id);
+      const isCurrentHop =
+        traceMode && currentHopNodeIds?.has(nodes[i].id);
+
+      if (traceMode) {
+        if (!onPath) {
+          tempColor.multiplyScalar(0.05);
+        } else if (isCurrentHop) {
+          const brightness = (tempColor.r + tempColor.g + tempColor.b) / 3;
+          tempColor.multiplyScalar(1.8 + brightness * 1.2);
+        } else {
+          const brightness = (tempColor.r + tempColor.g + tempColor.b) / 3;
+          tempColor.multiplyScalar(1.0 + brightness * 0.6);
+        }
+      } else if (hasHighlight && !highlightedIds.has(nodes[i].id)) {
         tempColor.multiplyScalar(0.15);
       } else {
-        /* Boost above 1.0 so bloom picks up the excess as glow corona.
-         * Hotter stars (white/blue) get a stronger boost = brighter halo. */
         const brightness = (tempColor.r + tempColor.g + tempColor.b) / 3;
-        const boost = 1.2 + brightness * 0.8; /* 1.2x for red, 2.0x for white */
+        const boost = 1.2 + brightness * 0.8;
         tempColor.multiplyScalar(boost);
       }
       arr[i * 3] = tempColor.r * opacity;
@@ -43,20 +61,32 @@ export function NodeCloud({
       arr[i * 3 + 2] = tempColor.b * opacity;
     }
     return arr;
-  }, [nodes, highlightedIds, tempColor, opacity]);
+  }, [nodes, highlightedIds, tempColor, opacity, traceMode, pathNodeIds, currentHopNodeIds]);
 
-  useFrame(() => {
+  useFrame((_, delta) => {
     const mesh = meshRef.current;
     if (!mesh) return;
+
+    pulsePhase.current += delta * 4;
+    const pulse = 1 + Math.sin(pulsePhase.current) * 0.35;
 
     const hasHighlight = highlightedIds && highlightedIds.size > 0;
 
     for (let i = 0; i < nodes.length; i++) {
       const n = nodes[i];
       tempObj.position.set(n.x, n.y, n.z);
-      const isHighlighted = !hasHighlight || highlightedIds.has(n.id);
-      const s = n.size * (isHighlighted ? 0.5 : 0.2);
-      tempObj.scale.set(s, s, s);
+
+      const onPath = traceMode && pathNodeIds?.has(n.id);
+      const isCurrentHop =
+        traceMode && currentHopNodeIds?.has(n.id);
+      const isHighlighted =
+        traceMode ? onPath : !hasHighlight || highlightedIds.has(n.id);
+
+      let scale = n.size * (isHighlighted ? 0.5 : 0.2);
+      if (isCurrentHop) {
+        scale *= pulse;
+      }
+      tempObj.scale.set(scale, scale, scale);
       tempObj.updateMatrix();
       mesh.setMatrixAt(i, tempObj.matrix);
     }
